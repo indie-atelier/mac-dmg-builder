@@ -1,0 +1,143 @@
+name: Build All 5 macOS DMGs
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target Mac architecture (arm64 = Apple Silicon M1-M4, x64 = Intel)"
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - x64
+          - both
+      apps:
+        description: "Apps to build (all, or comma-separated: aji,easystrings,linguae,singnote,tiradia)"
+        type: string
+        default: all
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          ARM='{"arch":"arm64","os":"macos-15"}'
+          X64='{"arch":"x64","os":"macos-15-intel"}'
+          case "${{ inputs.arch }}" in
+            arm64) LIST="$ARM" ;;
+            x64)   LIST="$X64" ;;
+            both)  LIST="$ARM,$X64" ;;
+          esac
+          echo "matrix={\"include\":[$LIST]}" >> "$GITHUB_OUTPUT"
+
+  build-all:
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Checkout selected source repos
+        env:
+          PAT: ${{ secrets.SOURCE_REPOS_PAT }}
+        run: |
+          mkdir -p repos
+          APPS="${{ inputs.apps }}"
+          want() { [ "$APPS" = "all" ] || echo ",$APPS," | grep -qi ",$1,"; }
+          clone_repo() {
+            local name="$1" repo="$2"
+            if want "$name"; then
+              echo "== Cloning d-a-nicolas/$repo"
+              git clone --depth 1 "https://x-access-token:${PAT}@github.com/d-a-nicolas/${repo}.git" "repos/$name"
+            fi
+          }
+          clone_repo aji aji
+          clone_repo easystrings easystrings
+          clone_repo linguae linguae
+          clone_repo singnote karaoke
+          clone_repo tiradia replique
+
+      - name: Build all selected DMGs sequentially
+        run: |
+          set +e
+          mkdir -p out
+          SUMMARY="out/BUILD_SUMMARY_${{ matrix.arch }}.txt"
+          : > "$SUMMARY"
+          FAILED=""
+
+          run_build() {
+            local name="$1" cmd="$2" glob="$3"
+            if [ ! -d "repos/$name" ]; then return 0; fi
+            echo "=========================================="
+            echo "Building $name (${{ matrix.arch }})..."
+            echo "=========================================="
+            if (cd "repos/$name" && eval "$cmd"); then
+              cp $glob out/ 2>/dev/null || true
+              echo "OK: $name" | tee -a "$SUMMARY"
+            else
+              echo "FAILED: $name" | tee -a "$SUMMARY"
+              FAILED="$FAILED $name"
+            fi
+          }
+
+          run_build aji         "chmod +x build-mac.sh && ./build-mac.sh"                 "repos/aji/dist/*.dmg"
+          run_build linguae     "chmod +x build-mac.sh gradlew && ./build-mac.sh"         "repos/linguae/builds/*.dmg"
+          run_build easystrings "chmod +x build_mac.sh && ./build_mac.sh"                 "repos/easystrings/builds/*.dmg"
+          run_build singnote    "chmod +x SingNotePC/build_mac.sh && SingNotePC/build_mac.sh" "repos/singnote/SingNotePC/dist/*.dmg"
+          run_build tiradia     "chmod +x TiradiaPC/build_mac.sh && TiradiaPC/build_mac.sh"   "repos/tiradia/build/*.dmg"
+
+          ls -lh out/
+          echo "FAILED=$FAILED" >> "$GITHUB_ENV"
+
+      - name: Upload DMGs and log collector to GitHub Release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="mac-dmgs-run-${{ github.run_number }}"
+          FILES=()
+          for f in out/*; do
+            [ -e "$f" ] && FILES+=("$f")
+          done
+          [ -f collect_mac_logs.sh ] && FILES+=(collect_mac_logs.sh)
+          [ -f MAC_TEST_GUIDE.txt ] && FILES+=(MAC_TEST_GUIDE.txt)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No files to upload"
+            exit 0
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "macOS Test DMGs (Run #${{ github.run_number }})" \
+              --notes "Built on ${{ matrix.os }} (${{ matrix.arch }}). See MAC_TEST_GUIDE.txt and collect_mac_logs.sh." \
+              --prerelease
+          fi
+
+      - name: Fail job if any app build failed
+        if: env.FAILED != ''
+        run: |
+          echo "One or more builds failed: $FAILED"
+          exit 1

@@ -1,0 +1,35 @@
+================================================================================
+INDIE ATELIER — MACOS TESTING & LOG RETRIEVAL GUIDE
+================================================================================
+
+1. INSTALLING EACH .DMG
+   - Double-click the .dmg file.
+   - Drag the .app icon onto the "Applications" shortcut inside the window.
+
+2. FIRST LAUNCH (IMPORTANT — GATEKEEPER BYPASS)
+   Because these test builds are ad-hoc signed (not Apple-notarized), macOS
+   will block a normal double-click with "cannot be opened / developer cannot
+   be verified".
+   - Open Finder -> Applications.
+   - RIGHT-CLICK (or Control-click) the app -> click "Open" -> click "Open" again.
+   - If macOS still blocks it (macOS Sequoia):
+     Open System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+   - Or run in Terminal to clear quarantine on all 5 apps at once:
+     xattr -cr /Applications/Aji.app /Applications/EasyStrings.app /Applications/Linguae.app /Applications/SingNote.app /Applications/Tiradia.app
+
+3. WHERE LOGS ARE STORED
+   All 5 apps write their logs to:
+     ~/Library/Logs/IndieAtelier/<AppName>/
+
+4. RETRIEVING LOGS TO YOUR USB DRIVE (1 COMMAND)
+   Plug in your USB drive, open Terminal, and run:
+     bash /Volumes/<YOUR_USB_NAME>/collect_mac_logs.sh
+
+   It automatically copies:
+   - System/macOS version & CPU/Rosetta info
+   - All app logs from ~/Library/Logs/IndieAtelier/
+   - macOS crash reports (.ips) from DiagnosticReports
+   - Gatekeeper & codesign status
+   - Last 30 minutes of macOS Unified Log (dyld, syspolicyd, app launches)
+   into a timestamped folder directly on your USB drive (or ~/Desktop if no USB is found).
+================================================================================
