@@ -87,6 +87,20 @@ jobs:
           : > "$SUMMARY"
           FAILED=""
 
+          if [ -f repos/aji/build-mac.sh ]; then
+            python3 - <<'PY'
+          p = "repos/aji/build-mac.sh"
+          s = open(p).read()
+          old = "brew install cmake eigen ninja protobuf abseil dylibbundler python@3.12 >/dev/null"
+          new = """BREW_PKGS=(eigen dylibbundler)
+          command -v cmake   >/dev/null 2>&1 || BREW_PKGS+=(cmake)
+          command -v ninja   >/dev/null 2>&1 || BREW_PKGS+=(ninja)
+          command -v python3 >/dev/null 2>&1 || BREW_PKGS+=(python@3.12)
+          brew install "${BREW_PKGS[@]}" >/dev/null"""
+          open(p, "w").write(s.replace(old, new))
+          PY
+          fi
+
           run_build() {
             local name="$1" cmd="$2" glob="$3"
             if [ ! -d "repos/$name" ]; then return 0; fi
