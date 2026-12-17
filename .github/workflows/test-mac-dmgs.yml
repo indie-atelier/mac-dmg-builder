@@ -1,0 +1,171 @@
+name: Test macOS DMGs
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag on this repo containing the .dmg files"
+        type: string
+        default: "mac-dmgs-test"
+      arch:
+        description: "Target Mac architecture to test (arm64 = Apple Silicon, x64 = Intel)"
+        type: choice
+        default: "arm64"
+        options:
+          - arm64
+          - x64
+          - both
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        shell: bash
+        run: |
+          ARM='{"arch":"arm64","os":"macos-15"}'
+          X64='{"arch":"x64","os":"macos-15-intel"}'
+          case "${{ inputs.arch }}" in
+            arm64) LIST="$ARM" ;;
+            x64)   LIST="$X64" ;;
+            both)  LIST="$ARM,$X64" ;;
+          esac
+          echo "matrix={\"include\":[$LIST]}" >> "$GITHUB_OUTPUT"
+
+  test-dmgs:
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+
+    steps:
+      - name: Download DMGs from Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dmgs test-results
+          gh release download "${{ inputs.release_tag }}" \
+            --repo "${{ github.repository }}" \
+            --pattern "*.dmg" \
+            --dir dmgs
+          ls -lh dmgs/
+
+      - name: Mount, install, launch & collect logs
+        run: |
+          set +e
+          ARCH="${{ matrix.arch }}"
+          SUMMARY="test-results/SUMMARY_${ARCH}.txt"
+          : > "$SUMMARY"
+          FAILED=0
+
+          for dmg in dmgs/*.dmg; do
+            [ -e "$dmg" ] || continue
+            base=$(basename "$dmg")
+            lower=$(echo "$base" | tr '[:upper:]' '[:lower:]')
+
+            # Skip DMGs clearly tagged for the other architecture
+            if [ "$ARCH" = "arm64" ] && echo "$lower" | grep -Eq '(x86_64|x64|intel)'; then
+              echo "Skipping $base on arm64"
+              continue
+            fi
+            if [ "$ARCH" = "x64" ] && echo "$lower" | grep -Eq '(arm64|aarch64|apple-silicon)'; then
+              echo "Skipping $base on x64"
+              continue
+            fi
+
+            echo "=========================================="
+            echo "Testing $base on $ARCH ($(uname -m))"
+            echo "=========================================="
+
+            APP_OUT="test-results/${base%.dmg}_${ARCH}"
+            mkdir -p "$APP_OUT"
+            CRASH_BEFORE=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
+
+            ATTACH_OUT=$(hdiutil attach "$dmg" -nobrowse -readonly 2>&1)
+            echo "$ATTACH_OUT" > "$APP_OUT/hdiutil.log"
+            MNT=$(echo "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF}' | tail -n 1)
+
+            if [ -z "$MNT" ] || [ ! -d "$MNT" ]; then
+              echo "FAIL: $base (hdiutil attach failed)" | tee -a "$SUMMARY"
+              FAILED=1
+              continue
+            fi
+
+            APP_SRC=$(find "$MNT" -maxdepth 2 -name "*.app" -type d | head -n 1)
+            if [ -z "$APP_SRC" ]; then
+              echo "FAIL: $base (no .app inside DMG)" | tee -a "$SUMMARY"
+              hdiutil detach "$MNT" -quiet || true
+              FAILED=1
+              continue
+            fi
+
+            APP_NAME=$(basename "$APP_SRC")
+            APP_DST="/Applications/$APP_NAME"
+            rm -rf "$APP_DST"
+            ditto "$APP_SRC" "$APP_DST"
+            hdiutil detach "$MNT" -quiet || hdiutil detach "$MNT" -force -quiet || true
+            xattr -cr "$APP_DST" || true
+
+            codesign --verify --deep --verbose=2 "$APP_DST" > "$APP_OUT/codesign.log" 2>&1 || true
+            BIN=$(defaults read "$APP_DST/Contents/Info.plist" CFBundleExecutable 2>/dev/null)
+            BIN_PATH="$APP_DST/Contents/MacOS/$BIN"
+            file "$BIN_PATH" > "$APP_OUT/binary_arch.txt" 2>&1 || true
+
+            # Run --self-test if supported (max 20s)
+            if [ -x "$BIN_PATH" ]; then
+              "$BIN_PATH" --self-test > "$APP_OUT/selftest.log" 2>&1 &
+              ST_PID=$!
+              for _ in $(seq 1 20); do
+                kill -0 "$ST_PID" 2>/dev/null || break
+                sleep 1
+              done
+              kill -9 "$ST_PID" 2>/dev/null || true
+            fi
+
+            # Launch GUI app and check it stays alive for 8s
+            open -a "$APP_DST"
+            sleep 8
+            ALIVE=$(pgrep -f "$APP_DST" || true)
+            screencapture -x "$APP_OUT/screen.png" 2>/dev/null || true
+
+            osascript -e "tell application \"${APP_NAME%.app}\" to quit" 2>/dev/null || true
+            sleep 2
+            pkill -f "$APP_DST" 2>/dev/null || true
+
+            CRASH_AFTER=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
+            if [ "$CRASH_AFTER" -gt "$CRASH_BEFORE" ]; then
+              cp -R ~/Library/Logs/DiagnosticReports "$APP_OUT/DiagnosticReports" 2>/dev/null || true
+              echo "FAIL: $base (new DiagnosticReports crash)" | tee -a "$SUMMARY"
+              FAILED=1
+            elif [ -z "$ALIVE" ]; then
+              echo "WARN/FAIL: $base (process exited within 8s)" | tee -a "$SUMMARY"
+              FAILED=1
+            else
+              echo "PASS: $base ($APP_NAME launched & stayed alive)" | tee -a "$SUMMARY"
+            fi
+          done
+
+          # Collect any app-level logs written during run
+          mkdir -p test-results/app_logs
+          cp -R ~/Library/Logs/IndieAtelier test-results/app_logs/ 2>/dev/null || true
+          cp -R ~/.linguae/logs test-results/app_logs/linguae 2>/dev/null || true
+          cp -R ~/Library/Application\ Support/Aji/*.log test-results/app_logs/ 2>/dev/null || true
+
+          echo ""
+          echo "=== SUMMARY ==="
+          cat "$SUMMARY"
+          exit $FAILED
+
+      - name: Upload test logs & screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmg-test-${{ matrix.arch }}
+          path: test-results/
+          retention-days: 14
