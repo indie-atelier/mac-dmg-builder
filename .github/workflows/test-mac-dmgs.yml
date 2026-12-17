@@ -85,7 +85,7 @@ jobs:
 
             APP_OUT="test-results/${base%.dmg}_${ARCH}"
             mkdir -p "$APP_OUT"
-            CRASH_BEFORE=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
+            CRASH_BEFORE=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -iv '^MTLAssetUpgraderD' | wc -l | tr -d ' ')
 
             ATTACH_OUT=$(hdiutil attach "$dmg" -nobrowse -readonly 2>&1)
             echo "$ATTACH_OUT" > "$APP_OUT/hdiutil.log"
@@ -138,9 +138,10 @@ jobs:
             sleep 2
             pkill -f "$APP_DST" 2>/dev/null || true
 
-            CRASH_AFTER=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | wc -l | tr -d ' ')
+            CRASH_AFTER=$(ls -1 ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -iv '^MTLAssetUpgraderD' | wc -l | tr -d ' ')
             if [ "$CRASH_AFTER" -gt "$CRASH_BEFORE" ]; then
-              cp -R ~/Library/Logs/DiagnosticReports "$APP_OUT/DiagnosticReports" 2>/dev/null || true
+              mkdir -p "$APP_OUT/DiagnosticReports"
+              find ~/Library/Logs/DiagnosticReports -maxdepth 2 -type f ! -iname 'MTLAssetUpgraderD*' -exec cp {} "$APP_OUT/DiagnosticReports/" \; 2>/dev/null || true
               echo "FAIL: $base (new DiagnosticReports crash)" | tee -a "$SUMMARY"
               FAILED=1
             elif [ -z "$ALIVE" ]; then
