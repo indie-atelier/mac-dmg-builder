@@ -101,6 +101,16 @@ jobs:
           PY
           fi
 
+          if [ -f repos/easystrings/build_mac.sh ]; then
+            python3 - <<'PY'
+          p = "repos/easystrings/build_mac.sh"
+          s = open(p).read()
+          old = "pip install -r /tmp/easystrings_req_mac.txt pyinstaller pillow"
+          new = "pip install --only-binary=llvmlite,numba -r /tmp/easystrings_req_mac.txt pyinstaller pillow"
+          open(p, "w").write(s.replace(old, new))
+          PY
+          fi
+
           run_build() {
             local name="$1" cmd="$2" glob="$3"
             if [ ! -d "repos/$name" ]; then return 0; fi
