@@ -130,7 +130,7 @@ jobs:
           run_build linguae     "chmod +x build-mac.sh gradlew && ./build-mac.sh"         "repos/linguae/builds/*.dmg"
           run_build easystrings "chmod +x build_mac.sh && ./build_mac.sh"                 "repos/easystrings/builds/*.dmg"
           run_build singnote    "chmod +x SingNotePC/build_mac.sh && SingNotePC/build_mac.sh" "repos/singnote/SingNotePC/dist/*.dmg"
-          run_build tiradia     "chmod +x TiradiaPC/build_mac.sh && TiradiaPC/build_mac.sh"   "repos/tiradia/build/*.dmg"
+          run_build tiradia     "chmod +x TiradiaPC/build_mac.sh && TiradiaPC/build_mac.sh"   "repos/tiradia/builds/*.dmg"
 
           ls -lh out/
           echo "FAILED=$FAILED" >> "$GITHUB_ENV"
