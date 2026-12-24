@@ -28,7 +28,7 @@ jobs:
       - id: set
         shell: bash
         run: |
-          ARM='{"arch":"arm64","os":"macos-15"}'
+          ARM='{"arch":"arm64","os":"macos-latest"}'
           X64='{"arch":"x64","os":"macos-15-intel"}'
           case "${{ inputs.arch }}" in
             arm64) LIST="$ARM" ;;
